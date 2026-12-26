@@ -1,3 +1,5 @@
+<p align="right"><a href="README.md">English</a> · <a href="README.ru.md">Русский</a></p>
+
 <p align="center"><img src="assets/icon.png" width="112" alt="Madify icon"></p>
 
 <h1 align="center">Madify</h1>
@@ -40,11 +42,11 @@ cargo build --release -p madify
 | `src/translate.rs` | Page translator and quick translate, contributed by [PhamTriHien](https://github.com/PhamTriHien) |
 | `src/google.rs`, `src/sync.rs` | Optional Google sign-in (OAuth) and sync |
 | `setup/` | The installer and uninstaller (one self-drawn exe) |
-| `assets/` | Icon, logo, and `lang.txt` (the six-language string table) |
+| `assets/` | Icon, logo, and `lang.txt` (the seven-language string table) |
 | `store/` | Microsoft Store packaging |
 | `build.ps1` | Builds the browser, the installer, and the portable zip into `dist\` |
 
-Interface strings are keyed in Indonesian in the code and translated in `assets/lang.txt` as `id|en|es|zh|ar|vi`. The tests check that every key is present in all six languages.
+Interface strings are keyed in Indonesian in the code and translated in `assets/lang.txt` as `id|en|es|zh|ar|vi|ru`. The Russian interface is selected automatically on Russian Windows during the first launch; otherwise English is used until the user chooses another language. The tests check that every key is present in all seven languages.
 
 ## Contributing
 

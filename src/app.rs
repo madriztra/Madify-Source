@@ -718,7 +718,13 @@ fn map_key(vk: u16, ctrl: bool, shift: bool, alt: bool) -> Option<Cmd> {
 
 impl App {
     pub fn new(hwnd: HWND, edit: HWND, popup: HWND, menu: HWND, dir: PathBuf, private: bool, dpi: u32) -> Self {
-        let mut set: Settings = load(&dir, "pengaturan.json").unwrap_or_default();
+        let mut set: Settings = load(&dir, "pengaturan.json").unwrap_or_else(|| {
+            let mut set = Settings::default();
+            if crate::lang::windows_russian() {
+                set.lang = crate::lang::LANGS.iter().position(|(_, code)| *code == "ru-RU").unwrap_or(0);
+            }
+            set
+        });
         set.sleep_secs = set.sleep_secs.clamp(5, 3600);
         set.burn_min = set.burn_min.clamp(1, 240);
         set.engine = set.engine.min(ENGINES.len() - 1);

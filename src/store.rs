@@ -37,7 +37,7 @@ pub struct Settings {
     pub mem_limit: u64,
     /// Minutes until an Ember tab burns out.
     pub burn_min: u64,
-    /// Index in `lang::LANGS`; 0 = English.
+    /// Index in `lang::LANGS`; 0 = English, 6 = Russian.
     pub lang: usize,
     /// Index in `ui::DNS`, and a DoH address typed by the user.
     pub dns: usize,
