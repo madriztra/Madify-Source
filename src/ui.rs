@@ -1,5 +1,6 @@
 //! Everything visible: toolbar, start page, settings, lists, menus, and dialogs. There are no native Windows
 //! widgets here except the address box.
+use crate::fx::Glide;
 use super::*;
 
 /// Names of the group colors, in the order of `App::GROUP_COLS`.
@@ -299,6 +300,16 @@ impl App {
             || self.hover.is_some_and(|h| self.glow(h) < 1.0)
             || self.anim.keys().any(|h| Some(*h) != self.hover)
             || self.toggles().iter().zip(self.tog).any(|(t, v)| v != *t as u8 as f32)
+            || self.glides.moving()
+    }
+
+    /// The value to draw now; starts the animation timer when it still has to move.
+    fn glide(&mut self, key: Glide, to: i32, from: i32) -> i32 {
+        let (v, moving) = self.glides.to(key, to as f32, from as f32);
+        if moving && (self.anim_ms == 0 || self.anim_ms > 20) {
+            post(Ev::Anim);
+        }
+        v.round() as i32
     }
 
     /// One animation step. The timer only runs while something moves.
@@ -323,7 +334,10 @@ impl App {
                 *v = to;
             }
         }
-        self.spin = (self.spin + if self.anim_ms > 20 { 14.0 } else { 7.0 }) % 360.0;
+        self.glides.step();
+        // By the clock, not by the frame: a late frame then does not slow the loading line down.
+        static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+        self.spin = (START.elapsed().as_secs_f32() * 420.0) % 360.0;
     }
 
     // ---- components ----
@@ -639,6 +653,30 @@ impl App {
         }
         let web = self.tabs[self.active].shown;
         let top = self.chrome_h();
+        if web {
+            self.seen_page = None; // coming back from a website counts as a new page
+        }
+        if self.seen_width != r.right {
+            // Resizing the window moves tabs at once; only changes among the tabs glide.
+            self.seen_width = r.right;
+            self.glides.retain(|k| !matches!(k, Glide::TabX(_) | Glide::TabW(_) | Glide::GroupX(_) | Glide::NewTab));
+        }
+        let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
+        // A tab that has just been closed leaves a shape behind, which shrinks as its neighbors close in.
+        for &(id, at, side) in &self.drawn {
+            if !ids.contains(&id) {
+                let size = if side { Some(self.s(33) as f32) } else { self.glides.get(Glide::TabW(id)) };
+                if let Some(size) = size {
+                    self.glides.put(Glide::Gone(id), size, 0.0);
+                    self.leaving.push((id, at, side));
+                }
+            }
+        }
+        self.drawn.clear();
+        self.glides.retain(|k| match k {
+            Glide::TabX(i) | Glide::TabW(i) | Glide::TabOn(i) | Glide::SideY(i) | Glide::SideX(i) => ids.contains(&i),
+            _ => true,
+        });
         let h = if web { top } else { r.bottom };
         if h == 0 {
             return;
@@ -654,6 +692,10 @@ impl App {
             let whole = &buf;
             let buf = part.as_ref().unwrap_or(whole);
             self.content = RECT { left: 0, right: real.right - side, ..real };
+            let goal = self.scroll;
+            let (shown, enter) = self.page_motion();
+            let lift = self.s(22) * (1000 - enter) / 1000;
+            self.scroll = shown - lift;
             match self.tabs[self.active].page {
                 Page::Home => self.paint_home(buf),
                 Page::Settings => self.paint_settings(buf),
@@ -673,7 +715,13 @@ impl App {
                 }
                 _ => self.paint_list(buf),
             }
+            if enter < 1000 {
+                let alpha = (255 * (1000 - enter) / 1000) as u32;
+                Canvas::new(buf).round(&self.content, 0, alpha << 24 | self.col().page & 0xffffff);
+            }
+            self.scroll = shown;
             self.paint_bar(buf);
+            self.scroll = goal;
             self.content = real;
             if let Some(p) = &part {
                 self.hits.iter_mut().for_each(|(r, _)| (r.left, r.right) = (r.left + side, r.right + side));
@@ -700,6 +748,23 @@ impl App {
             self.scroll = self.scroll_max;
             post(Ev::Anim);
         }
+    }
+
+    /// Scroll position to draw and how far (0..1000) the page has appeared.
+    fn page_motion(&mut self) -> (i32, i32) {
+        let t = &self.tabs[self.active];
+        let now = Some((t.id, t.page, self.section));
+        let goal = self.scroll as f32;
+        let from = if t.page == Page::Web { 1000.0 } else { 0.0 };
+        if self.seen_page != now {
+            self.seen_page = now;
+            self.glides.put(Glide::Scroll, goal, goal);
+            self.glides.put(Glide::Enter, from, 1000.0);
+        } else if self.pressed == Some(Hit::Bar) {
+            self.glides.put(Glide::Scroll, goal, goal); // a dragged bar follows the cursor at once
+        }
+        let shown = self.glide(Glide::Scroll, self.scroll, self.scroll);
+        (shown, self.glide(Glide::Enter, 1000, 1000))
     }
 
     /// Scroll bar of Madify's own pages, only when there is more than fits.
@@ -813,21 +878,30 @@ impl App {
             }
             let pins = slots.iter().filter(|sl| matches!(sl, Slot::Tab(i) if self.tabs[*i].pinned)).count() as i32;
             self.tab_w = ((avail - pins * pin_w - headw) / vis.max(1)).clamp(1, s(224));
+            self.paint_leaving(&c, false, |at, size| rect(at, ty, (size - s(4)).max(0), th));
             let mut x = s(10);
+            // The first layout is drawn in place; a tab that appears later grows from nothing.
+            let grow = self.glides.has_tabs();
             for sl in &slots {
                 match *sl {
                     Slot::Head(g) => {
                         let hw = self.head_w(&c, g);
-                        self.paint_group_head(&c, g, rect(x, ty, hw - s(4), th), 0);
+                        let hx = self.glide(Glide::GroupX(g), x, x);
+                        self.paint_group_head(&c, g, rect(hx, ty, hw - s(4), th), 0);
                         x += hw;
                     }
                     Slot::Tab(i) => {
                         let tw = if self.tabs[i].pinned { pin_w } else { self.tab_w };
-                        self.paint_tab(&c, i, rect(x, ty, (tw - s(4)).max(1), th), tw, 0);
+                        let id = self.tabs[i].id;
+                        let tx = self.glide(Glide::TabX(id), x, x);
+                        let now = self.glide(Glide::TabW(id), tw, if grow { 0 } else { tw });
+                        self.drawn.push((id, tx, false));
+                        self.paint_tab(&c, i, rect(tx, ty, (now - s(4)).max(1), th), now, 0);
                         x += tw;
                     }
                 }
             }
+            let x = self.glide(Glide::NewTab, x, x);
             self.button(&c, rect(x + s(2), ty + s(1), s(32), th - s(2)), "\u{E710}", Hit::NewTab, true, None);
         }
 
@@ -1032,13 +1106,18 @@ impl App {
         let t = &self.tabs[i];
         let (id, on) = (t.id, i == self.active);
         let v = self.glow(Hit::Tab(id)).max(self.glow(Hit::TabClose(id))).max(self.glow(Hit::TabAudio(id)));
-        if on {
-            c.round(&r, s(11), op(lerp(k.hover, ac, 0.22)));
-            c.round(&inset(&r, 1), s(10), op(k.hover));
-        } else if v > 0.0 {
+        if !on && v > 0.0 {
             c.round(&r, s(11), ((v * 255.0) as u32) << 24 | k.field);
         } else if dy == 0 && i + 1 < self.tabs.len() && i + 1 != self.active {
             c.fill(&rect(r.right + s(1), r.top + s(10), 1, s(13)), k.hover);
+        }
+        let target = if on { 1000 } else { 0 };
+        let sel = self.glide(Glide::TabOn(id), target, target);
+        let t = &self.tabs[i];
+        if sel > 0 {
+            let alpha = ((255 * sel / 1000) as u32) << 24;
+            c.round(&r, s(11), alpha | lerp(k.hover, ac, 0.22) & 0xffffff);
+            c.round(&inset(&r, 1), s(10), alpha | k.hover & 0xffffff);
         }
         if let Some(end) = t.burn {
             // the fuse of an Ember tab: shortens until the tab burns out
@@ -1050,7 +1129,7 @@ impl App {
             c.round2(&rect(r.left + s(10), r.bottom - s(3), len, s(2)), s(1), 0xffe0_2a55, 0xffff_a63a);
             c.round(&rect(r.left + s(8) + len, r.bottom - s(5), s(6), s(6)), s(3), 0xffff_d070);
         } else if on && !self.set.no_line {
-            let (m, half) = ((r.left + r.right) / 2, s(32).min(tw / 4));
+            let (m, half) = ((r.left + r.right) / 2, s(32).min(tw / 4) * sel / 1000);
             c.round2(&rect(m - half, r.bottom - s(3), half * 2, s(3)), s(2), ga, gb);
         }
         if t.group != 0 {
@@ -1120,6 +1199,23 @@ impl App {
         }
     }
 
+    /// Draw the shrinking shapes of closed tabs; `place` turns a position and a size into a rectangle.
+    fn paint_leaving(&mut self, c: &Canvas, side: bool, place: impl Fn(i32, i32) -> RECT) {
+        let k = self.col();
+        for i in (0..self.leaving.len()).rev() {
+            let (id, at, on_side) = self.leaving[i];
+            let full = self.s(if on_side { 33 } else { 224 }).max(1);
+            let size = self.glide(Glide::Gone(id), 0, 0);
+            if size <= 0 {
+                self.leaving.remove(i);
+                self.glides.retain(|g| g != Glide::Gone(id));
+            } else if on_side == side {
+                let alpha = (220 * size.min(full) / full) as u32;
+                c.round(&place(at, size), self.s(11), alpha << 24 | k.hover & 0xffffff);
+            }
+        }
+    }
+
     /// The side tab bar, drawn on its own canvas that starts at `dy`.
     fn paint_side(&mut self, buf: &Surface, dy: i32) {
         let c = Canvas::new(&buf);
@@ -1158,12 +1254,22 @@ impl App {
             self.side_scroll = self.side_scroll.min(y).max(y + step - view);
         }
         self.side_scroll = self.side_scroll.clamp(0, (n * step - view).max(0));
+        let scroll = self.glide(Glide::SideScroll, self.side_scroll, self.side_scroll);
+        let grow = self.glides.has_tabs();
+        self.paint_leaving(&c, true, |at, size| rect(s(8), top + at - scroll, w, size));
         for (si, sl) in slots.iter().enumerate() {
-            let y = top + si as i32 * step - self.side_scroll;
+            let mut y = top + si as i32 * step - scroll;
+            let mut x = s(8);
+            if let Slot::Tab(i) = *sl {
+                let (id, at) = (self.tabs[i].id, si as i32 * step);
+                y = top + self.glide(Glide::SideY(id), at, at) - scroll;
+                x = self.glide(Glide::SideX(id), s(8), if grow { -w } else { s(8) });
+                self.drawn.push((id, at, true));
+            }
             if y + step > top && y < buf.h {
                 match *sl {
                     Slot::Head(g) => self.paint_group_head(&c, g, rect(s(8), y, w, s(33)), dy),
-                    Slot::Tab(i) => self.paint_tab(&c, i, rect(s(8), y, w, s(33)), w + s(4), dy),
+                    Slot::Tab(i) => self.paint_tab(&c, i, rect(x, y, w, s(33)), w + s(4), dy),
                 }
             }
         }
@@ -3228,7 +3334,9 @@ impl App {
         self.pop = Some(pop);
         POP_OPEN.set(true);
         unsafe {
+            crate::fx::veil(self.menu);
             let _ = SetWindowPos(self.menu, Some(HWND_TOP), p.x, p.y, w, h, SWP_SHOWWINDOW);
+            crate::fx::appear(self.menu);
             let _ = SetForegroundWindow(self.menu);
             let _ = SetFocus(Some(self.menu));
             if grab {
@@ -3245,6 +3353,7 @@ impl App {
 
     pub(super) fn close_pop(&mut self) {
         if self.pop.is_some() {
+            crate::fx::depart(self.menu);
             let _ = unsafe { ReleaseCapture() };
         }
         if let Some(p) = self.pop.take() {

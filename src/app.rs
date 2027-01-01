@@ -651,6 +651,15 @@ pub struct App {
     /// Sites that asked to show notifications since Madify was opened.
     note_asked: Vec<String>,
     anim: HashMap<Hit, f32>,
+    glides: crate::fx::Glides,
+    /// Tab, page and settings section drawn last, to notice that another page appears.
+    seen_page: Option<(u64, Page, usize)>,
+    /// Window width the tabs were last laid out for.
+    seen_width: i32,
+    /// Tabs in the last painted bar: id, left edge (top bar) or place in the list (side bar), and which bar.
+    drawn: Vec<(u64, i32, bool)>,
+    /// Closed tabs whose shapes are still shrinking.
+    leaving: Vec<(u64, i32, bool)>,
     /// Switch positions 0..1: ad blocking, bookmarks bar, tab restore, Living Crater.
     tog: [f32; ui::TOGGLES],
     /// The cursor is over the compact side tabs, and whether that bar is currently widened.
@@ -877,6 +886,11 @@ impl App {
             pop: None,
             pop_closed: None, menu_at: None, note_asked: Vec::new(),
             anim: HashMap::new(),
+            glides: Default::default(),
+            seen_page: None,
+            seen_width: 0,
+            drawn: Vec::new(),
+            leaving: Vec::new(),
             tog,
             side_hot: false,
             side_open: false,
@@ -2857,11 +2871,7 @@ impl App {
     /// Turn the animation timer on or off as needed.
     fn drive(&mut self) {
         self.side_timers();
-        let ms = match self.moving() {
-            false => 0,
-            true if self.easing() => 15,
-            true => 33, // only the loading circle: 30 frames per second is enough
-        };
+        let ms = if self.moving() { 15 } else { 0 };
         if ms != self.anim_ms {
             self.anim_ms = ms;
             unsafe {
@@ -3551,7 +3561,14 @@ impl App {
             let mut p = POINT { x: side_x(o.left, o.right - o.left, r.right), y: o.bottom + self.s(2) };
             let _ = ClientToScreen(self.hwnd, &mut p);
             let h = self.s(40) * self.sugg.len() as i32;
+            let opening = !IsWindowVisible(self.popup).as_bool();
+            if opening {
+                crate::fx::veil(self.popup);
+            }
             let _ = SetWindowPos(self.popup, Some(HWND_TOP), p.x, p.y, o.right - o.left, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            if opening {
+                crate::fx::appear(self.popup);
+            }
             let _ = InvalidateRect(Some(self.popup), None, false);
         }
     }
@@ -3559,6 +3576,7 @@ impl App {
     fn hide_suggest(&mut self) {
         self.sugg.clear();
         self.sugg_sel = -1;
+        crate::fx::depart(self.popup);
         let _ = unsafe { ShowWindow(self.popup, SW_HIDE) };
     }
 
@@ -4143,6 +4161,7 @@ fn run_modal(m: Modal) {
         }
         Modal::Destroy => {
             crate::note::clear();
+            crate::fx::dissolve(MAIN.get());
             let _ = unsafe { DestroyWindow(MAIN.get()) };
         }
         _ => {}
