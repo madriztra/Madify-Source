@@ -6,6 +6,7 @@ mod blocker;
 mod cookies;
 mod crx;
 mod engine;
+mod fx;
 mod gfx;
 mod google;
 mod icon;

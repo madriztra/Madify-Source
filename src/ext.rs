@@ -53,6 +53,7 @@ const HEAD: i32 = 36;
 
 impl Drop for ExtPop {
     fn drop(&mut self) {
+        crate::fx::depart(self.hwnd);
         self.view = None;
         let _ = unsafe { DestroyWindow(self.hwnd) };
     }
@@ -586,7 +587,9 @@ impl App {
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const _, 4);
             self.ext_pop = Some(ExtPop { hwnd, url, view: None, edge: p.x, top: p.y });
             if !click {
+                crate::fx::veil(hwnd);
                 let _ = ShowWindow(hwnd, SW_SHOW);
+                crate::fx::appear(hwnd);
             }
             if let Err(e) = engine::create_view(&env, hwnd, POP_ID, false) {
                 self.ext_pop = None;
